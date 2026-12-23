@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeAnalytics } from './analytics';
+import { computeAnalytics, computeNeatSteps, evaluatePhaseCompliance } from './analytics';
 import type { DailyLog, Phase } from '../types/models';
 
 const cutPhase: Phase = {
@@ -153,5 +153,43 @@ describe('Analytics Engine', () => {
     expect(res8.physicalBalanceKcal).not.toBeNull();
     expect(res8.tdeeKcal).not.toBeNull();
     expect(res8.plateau.level).toBe('insufficient_data'); // Calm early tendency, NO false red alarm yet!
+  });
+
+  it('converts everyday commute biking to NEAT steps and evaluates 7-day weekly compliance + binge days', () => {
+    expect(computeNeatSteps(10000, 20)).toBe(12200);
+    expect(computeNeatSteps(null, 30)).toBe(3300);
+    expect(computeNeatSteps(null, null)).toBeNull();
+
+    const logs: DailyLog[] = [];
+    // 14 days (2 full weeks):
+    // Week 1 (days 1..7): 2 binge days (2900 kcal > 2700 threshold) -> avg ~2328 kcal -> compliant (<= 2350), OR make week 1 over (2500 avg) -> 1/2 weeks = 50%
+    // Week 2 (days 8..14): clean 2100 kcal/day -> compliant
+    for (let i = 0; i < 14; i++) {
+      const day = String(i + 1).padStart(2, '0');
+      const isBinge = i === 1 || i === 4; // 2 binge days in week 1 (> 2200 + 500 = 2700)
+      logs.push({
+        date: `2026-04-${day}`,
+        weight_kg: 82.0 - i * 0.05,
+        calories: isBinge ? 3100 : i < 7 ? 2350 : 2100,
+        calories_estimated: false,
+        waist_cm: null,
+        steps: 9000,
+        commute_bike_min: i % 2 === 0 ? 20 : null,
+        note: null,
+        updated_at: '2026-04-14T00:00:00Z',
+      });
+    }
+
+    const phaseApr = { ...cutPhase, start_date: '2026-04-01' };
+    const res = computeAnalytics(logs, [], phaseApr, 14);
+    expect(res.avgNeatSteps14d).toBe(10100); // 7 days @ 11200 + 7 days @ 9000
+    expect(res.trackedNeatDays14d).toBe(14);
+
+    const recent2w = evaluatePhaseCompliance(res.series, phaseApr, 2200, 'recent14');
+    expect(recent2w.evaluatedWeeks).toBe(2);
+    expect(recent2w.weeksInTarget).toBe(1);
+    expect(recent2w.ratePct).toBe(50); // 1/2 Wochen compliant -> 50%
+    expect(recent2w.bingeDays.length).toBe(2);
+    expect(recent2w.bingeWarning).toBe(true); // >= 2 binge days in 2 weeks flags aggressive target!
   });
 });

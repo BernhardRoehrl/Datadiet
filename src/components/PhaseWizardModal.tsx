@@ -37,6 +37,7 @@ interface PhaseWizardModalProps {
     target_date: string | null;
   }) => Promise<void>;
   onUploadBackupInstead?: () => void;
+  onLoadDemoData?: () => Promise<void>;
 }
 
 export function PhaseWizardModal({
@@ -47,6 +48,7 @@ export function PhaseWizardModal({
   onClose,
   onComplete,
   onUploadBackupInstead,
+  onLoadDemoData,
 }: PhaseWizardModalProps) {
   // Step 0 = Honest Welcome Briefing (only shown on first setup)
   const [step, setStep] = useState<0 | 1 | 2 | 3>(isFirstSetup ? 0 : 1);
@@ -252,17 +254,33 @@ export function PhaseWizardModal({
               </div>
             </div>
 
-            {onUploadBackupInstead && (
-              <button
-                onClick={() => {
-                  onClose();
-                  onUploadBackupInstead();
-                }}
-                className="w-full py-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-xs font-semibold text-slate-300 flex items-center justify-center gap-1.5 transition"
-              >
-                <Upload className="w-3.5 h-3.5 text-emerald-400" />
-                Schon ein Backup? Direkt hochladen
-              </button>
+            {(onUploadBackupInstead || onLoadDemoData) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {onUploadBackupInstead && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onUploadBackupInstead();
+                    }}
+                    className="w-full py-2.5 px-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-xs font-semibold text-slate-300 flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    Backup hochladen
+                  </button>
+                )}
+                {onLoadDemoData && (
+                  <button
+                    onClick={async () => {
+                      await onLoadDemoData();
+                      onClose();
+                    }}
+                    className="w-full py-2.5 px-3 rounded-2xl bg-indigo-500/12 hover:bg-indigo-500/20 border border-indigo-400/25 text-xs font-semibold text-indigo-200 flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                    Demo-Daten testen
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}

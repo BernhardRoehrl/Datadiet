@@ -66,6 +66,9 @@ export async function upsertDailyLog(
     calories: existing?.calories ?? null,
     calories_estimated: existing?.calories_estimated ?? false,
     waist_cm: existing?.waist_cm ?? null,
+    steps: existing?.steps ?? null,
+    commute_bike_min: existing?.commute_bike_min ?? null,
+    rest_day: existing?.rest_day ?? false,
     note: existing?.note ?? null,
     ...patch,
     updated_at: new Date().toISOString(),
@@ -74,6 +77,9 @@ export async function upsertDailyLog(
     next.weight_kg === null &&
     next.calories === null &&
     next.waist_cm === null &&
+    (next.steps ?? null) === null &&
+    (next.commute_bike_min ?? null) === null &&
+    !next.rest_day &&
     (next.note === null || next.note.trim() === '');
 
   if (isCompletelyEmpty) {
@@ -101,7 +107,17 @@ export async function addWorkout(workout: Omit<Workout, 'id' | 'updated_at'>): P
     id: createId(),
     updated_at: new Date().toISOString(),
   };
-  await db.workouts.put(item);
+  await db.transaction('rw', db.workouts, db.daily_logs, async () => {
+    await db.workouts.put(item);
+    const existingLog = await db.daily_logs.get(workout.date);
+    if (existingLog?.rest_day) {
+      await db.daily_logs.put({
+        ...existingLog,
+        rest_day: false,
+        updated_at: new Date().toISOString(),
+      });
+    }
+  });
   return item;
 }
 
@@ -169,7 +185,22 @@ export async function updatePhase(phase: Phase): Promise<void> {
 }
 
 export async function deletePhase(id: string): Promise<void> {
-  await db.phases.delete(id);
+  await db.transaction('rw', db.phases, async () => {
+    const target = await db.phases.get(id);
+    await db.phases.delete(id);
+    if (target?.end_date === null) {
+      const remaining = await db.phases.orderBy('start_date').toArray();
+      const hasActive = remaining.some((p) => p.end_date === null);
+      if (!hasActive && remaining.length > 0) {
+        const latest = remaining[remaining.length - 1];
+        await db.phases.put({
+          ...latest,
+          end_date: null,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    }
+  });
 }
 
 export async function bulkImportData(

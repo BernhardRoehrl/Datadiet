@@ -13,10 +13,15 @@ import {
   ReferenceLine,
   Cell,
 } from 'recharts';
-import { Info, Activity, Flame, Scale, Ruler } from 'lucide-react';
-import type { AnalyticsSummary, FormulaBreakdown, Phase, Workout } from '../types/models';
+import { Info, Flame, Scale, Ruler, Footprints, Dumbbell } from 'lucide-react';
+import type { AnalyticsSummary, FormulaBreakdown, Phase } from '../types/models';
 import { addDays, diffDays, formatDateDe, formatShortDe } from '../lib/dates';
-import { evaluatePhaseCompliance } from '../lib/analytics';
+import {
+  buildPhaseInspectorFormulas,
+  computeNeatImpact,
+  computeSportImpact,
+  evaluatePhaseCompliance,
+} from '../lib/analytics';
 import { ProgressRing } from './ProgressRing';
 
 interface AnalyticsTabProps {
@@ -24,7 +29,6 @@ interface AnalyticsTabProps {
   phases: Phase[];
   activePhase: Phase | null;
   focusedPhaseId: string | null;
-  workouts: Workout[];
   windowDays: 14 | 28;
   onChangeWindowDays: (w: 14 | 28) => void;
   onOpenFormula: (b: FormulaBreakdown) => void;
@@ -37,7 +41,6 @@ export function AnalyticsTab({
   phases,
   activePhase,
   focusedPhaseId,
-  workouts,
   windowDays,
   onChangeWindowDays,
   onOpenFormula,
@@ -45,6 +48,8 @@ export function AnalyticsTab({
   const [range, setRange] = useState<RangeKey>('phase');
   const [selectedPhaseId, setSelectedPhaseId] = useState<string>(focusedPhaseId ?? activePhase?.id ?? '');
   const [showWaist, setShowWaist] = useState(true);
+  const [neatMode, setNeatMode] = useState<'tdee' | 'deficit' | 'steps'>('tdee');
+  const [sportMode, setSportMode] = useState<'tdee' | 'deficit' | 'load'>('tdee');
 
   useEffect(() => {
     if (focusedPhaseId) {
@@ -81,36 +86,46 @@ export function AnalyticsTab({
     [filteredSeries]
   );
 
-  // Weekly sRPE breakdown (Gym vs Cardio/Other) anchored to the currently inspected range/phase end
-  const weeklyLoadData = useMemo(() => {
-    const baseSeries = filteredSeries.length > 0 ? filteredSeries : analytics.series;
-    if (baseSeries.length === 0) return [];
-    const endIso = baseSeries[baseSeries.length - 1].date;
-    const minIso = range === 'phase' && inspectedPhase ? inspectedPhase.start_date : null;
-    const weeks: { label: string; gym: number; cardio: number; total: number }[] = [];
+  const hasNeatInRange = useMemo(
+    () => filteredSeries.some((p) => p.neat_steps !== null),
+    [filteredSeries]
+  );
 
-    for (let w = 7; w >= 0; w--) {
-      const wEnd = addDays(endIso, -w * 7);
-      const wStart = addDays(wEnd, -6);
-      if (minIso && wEnd < minIso) continue;
-      let gym = 0;
-      let cardio = 0;
-      for (const wo of workouts) {
-        if (wo.date >= wStart && wo.date <= wEnd) {
-          const load = wo.duration_min * wo.rpe;
-          if (wo.type === 'gym') gym += load;
-          else cardio += load;
-        }
-      }
-      weeks.push({
-        label: formatShortDe(wEnd),
-        gym,
-        cardio,
-        total: gym + cardio,
-      });
-    }
-    return weeks;
-  }, [filteredSeries, analytics.series, workouts, range, inspectedPhase]);
+  const hasWorkoutsInRange = useMemo(
+    () => filteredSeries.some((p) => p.workout_count > 0),
+    [filteredSeries]
+  );
+
+  // Phase-scoped (i) inspector formulas so historical phases always show their own real numbers
+  const phaseFormulas = useMemo(
+    () =>
+      buildPhaseInspectorFormulas(
+        filteredSeries,
+        range === 'phase' ? inspectedPhase : activePhase,
+        windowDays
+      ),
+    [filteredSeries, range, inspectedPhase, activePhase, windowDays]
+  );
+
+  const neatImpact = useMemo(
+    () =>
+      computeNeatImpact(
+        filteredSeries,
+        range === 'phase' ? inspectedPhase : activePhase,
+        windowDays
+      ),
+    [filteredSeries, range, inspectedPhase, activePhase, windowDays]
+  );
+
+  const sportImpact = useMemo(
+    () =>
+      computeSportImpact(
+        filteredSeries,
+        range === 'phase' ? inspectedPhase : activePhase,
+        windowDays
+      ),
+    [filteredSeries, range, inspectedPhase, activePhase, windowDays]
+  );
 
   // Retrospective summary for the currently inspected phase (works for both active & historical Cuts/Gains)
   const phaseSummary = useMemo(() => {
@@ -130,6 +145,11 @@ export function AnalyticsTab({
       tdeePoints.length > 0
         ? Math.round(tdeePoints.reduce((s, p) => s + (p[tdeeKeyLocal] ?? 0), 0) / tdeePoints.length)
         : null;
+    const neatPoints = filteredSeries.filter((p) => p.neat_steps !== null);
+    const avgNeatSteps =
+      neatPoints.length > 0
+        ? Math.round(neatPoints.reduce((s, p) => s + (p.neat_steps ?? 0), 0) / neatPoints.length)
+        : null;
     const workoutCount = filteredSeries.reduce((s, p) => s + p.workout_count, 0);
     const durationDays =
       filteredSeries.length > 1
@@ -142,12 +162,13 @@ export function AnalyticsTab({
       deltaKg,
       avgCal,
       avgTdee,
+      avgNeatSteps,
       workoutCount,
       durationDays,
     };
   }, [range, inspectedPhase, filteredSeries, windowDays]);
 
-  // Phase-specific Diet Compliance (works for BOTH active AND historical phases!)
+  // Phase-specific Diet Compliance: FULL phase over all tracked days when inspecting a phase!
   const inspectedCompliance = useMemo(() => {
     const targetPhase = range === 'phase' ? inspectedPhase : activePhase;
     const isInspectingActive = targetPhase?.id === activePhase?.id;
@@ -160,7 +181,8 @@ export function AnalyticsTab({
         : targetPhase
           ? analytics.series.filter((p) => p.date >= targetPhase.start_date)
           : analytics.series;
-    return evaluatePhaseCompliance(points, targetPhase ?? null, explicitTarget);
+    const scope = range === 'phase' ? 'full_phase' : 'recent14';
+    return evaluatePhaseCompliance(points, targetPhase ?? null, explicitTarget, scope);
   }, [range, inspectedPhase, activePhase, analytics.effectiveTargetCalories, analytics.series, filteredSeries]);
 
   const tdeeKey = windowDays === 28 ? 'tdee_28d' : 'tdee_14d';
@@ -289,7 +311,7 @@ export function AnalyticsTab({
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className={`grid gap-2 ${phaseSummary.avgNeatSteps !== null ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
             <div className="rounded-2xl bg-black/25 border border-white/[0.05] p-2.5">
               <p className="text-[10px] text-slate-400 uppercase font-semibold">Trend-Verlauf</p>
               <p className="text-xs font-extrabold text-white tabular-nums mt-0.5">
@@ -327,6 +349,16 @@ export function AnalyticsTab({
               </p>
               <p className="text-[10px] text-slate-400 mt-0.5">kcal / Tag</p>
             </div>
+
+            {phaseSummary.avgNeatSteps !== null && (
+              <div className="rounded-2xl bg-black/25 border border-white/[0.05] p-2.5">
+                <p className="text-[10px] text-slate-400 uppercase font-semibold">Ø NEAT</p>
+                <p className="text-sm font-extrabold text-sky-300 tabular-nums mt-0.5">
+                  {phaseSummary.avgNeatSteps.toLocaleString('de-DE')}
+                </p>
+                <p className="text-[10px] text-slate-400 mt-0.5">Schritte / Tag</p>
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -352,7 +384,7 @@ export function AnalyticsTab({
               </button>
             )}
             <button
-              onClick={() => onOpenFormula(analytics.formulas.trend)}
+              onClick={() => onOpenFormula(phaseFormulas.trend)}
               className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10"
             >
               <Info className="w-4 h-4" />
@@ -488,7 +520,7 @@ export function AnalyticsTab({
             </div>
           </div>
           <button
-            onClick={() => onOpenFormula(analytics.formulas.tdee)}
+            onClick={() => onOpenFormula(phaseFormulas.tdee)}
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10"
           >
             <Info className="w-4 h-4" />
@@ -568,7 +600,7 @@ export function AnalyticsTab({
             <p className="text-[11px] text-slate-400">Aus Trendgewicht abgeleitet (14T-Fenster, kcal/Tag)</p>
           </div>
           <button
-            onClick={() => onOpenFormula(analytics.formulas.balance)}
+            onClick={() => onOpenFormula(phaseFormulas.balance)}
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10"
           >
             <Info className="w-4 h-4" />
@@ -619,9 +651,484 @@ export function AnalyticsTab({
         </div>
       </section>
 
-      {/* BOTTOM ROW: DIET COMPLIANCE RING + WEEKLY sRPE LOAD */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <section className="ember-card rounded-3xl p-4 flex items-center gap-4">
+      {/* CHART 4: NEAT / STEPS CORRELATION WITH TDEE & FAT-LOSS RATE */}
+      {hasNeatInRange && (
+        <section className="ember-card rounded-3xl p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Footprints className="w-4 h-4 text-sky-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-white">NEAT-Einfluss (Schritte & Verbrauch)</h3>
+                <p className="text-[11px] text-slate-400">
+                  {neatMode === 'tdee'
+                    ? `7T-Ø NEAT-Schritte vs. Echter TDEE (${windowDays}T)`
+                    : neatMode === 'deficit'
+                      ? '7T-Ø NEAT-Schritte vs. Abnahmetempo (14T-Bilanz)'
+                      : 'Tägliche NEAT-Schritte (inkl. Alltagsrad) + 7T-Schnitt'}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => onOpenFormula(neatImpact ? neatImpact.breakdown : phaseFormulas.neat)}
+              className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 shrink-0"
+              title="NEAT-Analyse-Formel anzeigen"
+            >
+              <Info className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Mode Toggle: vs. TDEE | vs. Abnahme | Nur Schritte */}
+          <div className="grid grid-cols-3 gap-1 bg-[#0D1017] border border-white/[0.06] rounded-2xl p-1">
+            {(
+              [
+                ['tdee', 'vs. TDEE'],
+                ['deficit', 'vs. Abnahme'],
+                ['steps', 'Nur Schritte'],
+              ] as const
+            ).map(([m, lbl]) => (
+              <button
+                key={m}
+                onClick={() => setNeatMode(m)}
+                className={`py-1.5 rounded-xl text-[11px] font-bold transition ${
+                  neatMode === m
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart key={neatMode} data={filteredSeries} margin={{ top: 6, right: neatMode === 'steps' ? 6 : 2, left: -12, bottom: 0 }}>
+                <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={formatShortDe}
+                  tick={{ fill: '#7C8598', fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={28}
+                />
+                <YAxis
+                  yAxisId="steps"
+                  tick={{ fill: '#38BDF8', fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
+                />
+                {neatMode === 'tdee' && (
+                  <YAxis
+                    yAxisId="metric"
+                    orientation="right"
+                    domain={['auto', 'auto']}
+                    tick={{ fill: '#FBBF24', fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={42}
+                    tickFormatter={(v) => `${Math.round(Number(v))}`}
+                  />
+                )}
+                {neatMode === 'deficit' && (
+                  <YAxis
+                    yAxisId="metric"
+                    orientation="right"
+                    domain={['auto', 'auto']}
+                    tick={{ fill: '#34D399', fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={42}
+                    tickFormatter={(v) => `${Math.round(Number(v))}`}
+                  />
+                )}
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#131722',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: '16px',
+                    fontSize: '12px',
+                  }}
+                  labelFormatter={(l) => formatDateDe(String(l))}
+                  formatter={(value: unknown, name: string) => {
+                    if (value === null || value === undefined) return ['—', name];
+                    const raw = Number(value);
+                    if (name === 'neat_steps') return [`${Math.round(raw).toLocaleString('de-DE')} Schritte`, 'NEAT (Tag)'];
+                    if (name === 'neat_steps_7d') return [`${Math.round(raw).toLocaleString('de-DE')} Schritte`, '7T-Ø NEAT'];
+                    if (name === tdeeKey) return [`${Math.round(raw)} kcal`, `Echter TDEE (${windowDays}T)`];
+                    if (name === 'energy_balance_14d') {
+                      const gWeek = Math.round((raw * 7 * 1000) / 7700);
+                      return [
+                        `${raw > 0 ? '+' : ''}${Math.round(raw)} kcal/T (${gWeek > 0 ? '+' : ''}${gWeek} g/W)`,
+                        'Physik. Bilanz (14T)',
+                      ];
+                    }
+                    return [String(value), name];
+                  }}
+                />
+                <Bar
+                  yAxisId="steps"
+                  dataKey="neat_steps"
+                  fill="#38BDF8"
+                  fillOpacity={neatMode === 'steps' ? 0.35 : 0.18}
+                  radius={[3, 3, 0, 0]}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="steps"
+                  type="monotone"
+                  dataKey="neat_steps_7d"
+                  stroke="#38BDF8"
+                  strokeWidth={2.2}
+                  dot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+                {neatMode === 'tdee' && (
+                  <Line
+                    yAxisId="metric"
+                    type="monotone"
+                    dataKey={tdeeKey}
+                    stroke="#FBBF24"
+                    strokeWidth={2.6}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+                {neatMode === 'deficit' && (
+                  <ReferenceLine yAxisId="metric" y={0} stroke="rgba(255,255,255,0.22)" strokeDasharray="3 3" />
+                )}
+                {neatMode === 'deficit' && (
+                  <Line
+                    yAxisId="metric"
+                    type="monotone"
+                    dataKey="energy_balance_14d"
+                    stroke="#34D399"
+                    strokeWidth={2.5}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="flex items-center gap-4 flex-wrap text-[11px] text-slate-400 px-1">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-sky-400 rounded-full" /> 7T-Ø NEAT-Schritte
+            </span>
+            {neatMode === 'tdee' && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-amber-400 rounded-full" /> Echter TDEE ({windowDays}T)
+              </span>
+            )}
+            {neatMode === 'deficit' && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-emerald-400 rounded-full" /> Bilanz (negativ = Defizit)
+              </span>
+            )}
+            {neatMode === 'steps' && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 bg-sky-400/40 rounded-sm" /> Tages-NEAT
+              </span>
+            )}
+          </div>
+
+          {/* Quantified High-NEAT vs. Low-NEAT Comparison */}
+          {neatImpact && (
+            <div className="rounded-2xl bg-[#0D1017] border border-white/[0.06] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  High- vs. Low-NEAT Split (Schwelle {neatImpact.medianSteps.toLocaleString('de-DE')} Schr.)
+                </span>
+                {neatMode !== 'steps' && (
+                  <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                    {neatMode === 'tdee' && neatImpact.pearsonTdee !== null
+                      ? `r = ${neatImpact.pearsonTdee > 0 ? '+' : ''}${neatImpact.pearsonTdee.toFixed(2).replace('.', ',')}`
+                      : neatMode === 'deficit' && neatImpact.pearsonDeficit !== null
+                        ? `r = ${neatImpact.pearsonDeficit > 0 ? '+' : ''}${neatImpact.pearsonDeficit.toFixed(2).replace('.', ',')}`
+                        : null}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 tabular-nums">
+                <div className="rounded-xl bg-sky-500/[0.07] border border-sky-400/20 px-2.5 py-2">
+                  <p className="text-[10px] text-sky-300 font-semibold">
+                    ≥ {neatImpact.medianSteps.toLocaleString('de-DE')} (Ø {neatImpact.highStepsAvg.toLocaleString('de-DE')})
+                  </p>
+                  <p className="text-xs font-extrabold text-white mt-0.5">
+                    {neatImpact.highTdeeAvg !== null ? `${neatImpact.highTdeeAvg} kcal TDEE` : '—'}
+                  </p>
+                  <p className="text-[10px] text-slate-300 mt-0.5">
+                    {neatImpact.highCalAvg !== null ? `Ø ${neatImpact.highCalAvg} kcal` : '—'}
+                    {neatImpact.highWeeklyGrams !== null
+                      ? ` · ${neatImpact.highWeeklyGrams > 0 ? '+' : ''}${neatImpact.highWeeklyGrams} g/W`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-2.5 py-2">
+                  <p className="text-[10px] text-slate-400 font-semibold">
+                    &lt; {neatImpact.medianSteps.toLocaleString('de-DE')} (Ø {neatImpact.lowStepsAvg.toLocaleString('de-DE')})
+                  </p>
+                  <p className="text-xs font-extrabold text-slate-200 mt-0.5">
+                    {neatImpact.lowTdeeAvg !== null ? `${neatImpact.lowTdeeAvg} kcal TDEE` : '—'}
+                  </p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    {neatImpact.lowCalAvg !== null ? `Ø ${neatImpact.lowCalAvg} kcal` : '—'}
+                    {neatImpact.lowWeeklyGrams !== null
+                      ? ` · ${neatImpact.lowWeeklyGrams > 0 ? '+' : ''}${neatImpact.lowWeeklyGrams} g/W`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* CHART 5: SPORT / EAT IMPACT (7D TRAINING LOAD VS TDEE & FAT-LOSS RATE) */}
+      {hasWorkoutsInRange && (
+        <section className="ember-card rounded-3xl p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Dumbbell className="w-4 h-4 text-teal-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-white">Sport-Einfluss (EAT · 7T-Load)</h3>
+                <p className="text-[11px] text-slate-400">
+                  {sportMode === 'tdee'
+                    ? `7T-Trainingsload (inkl. Rad/Schwimmen/Gym) vs. Echter TDEE (${windowDays}T)`
+                    : sportMode === 'deficit'
+                      ? '7T-Trainingsload (AU) vs. Abnahmetempo (14T-Bilanz)'
+                      : 'Rollender 7-Tage-Trainingsload (Session-RPE AU)'}
+                </p>
+              </div>
+            </div>
+            {sportImpact && (
+              <button
+                onClick={() => onOpenFormula(sportImpact.breakdown)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 shrink-0"
+                title="Sport-Analyse-Formel anzeigen"
+              >
+                <Info className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-1 bg-[#0D1017] border border-white/[0.06] rounded-2xl p-1">
+            {(
+              [
+                ['tdee', 'vs. TDEE'],
+                ['deficit', 'vs. Abnahme'],
+                ['load', 'Nur Load'],
+              ] as const
+            ).map(([m, lbl]) => (
+              <button
+                key={m}
+                onClick={() => setSportMode(m)}
+                className={`py-1.5 rounded-xl text-[11px] font-bold transition ${
+                  sportMode === m
+                    ? 'bg-teal-500/20 text-teal-300'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart key={sportMode} data={filteredSeries} margin={{ top: 6, right: sportMode === 'load' ? 6 : 2, left: -12, bottom: 0 }}>
+                <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={formatShortDe}
+                  tick={{ fill: '#7C8598', fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={28}
+                />
+                <YAxis
+                  yAxisId="load"
+                  tick={{ fill: '#2DD4BF', fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v) => `${Math.round(Number(v))}`}
+                />
+                {sportMode === 'tdee' && (
+                  <YAxis
+                    yAxisId="metric"
+                    orientation="right"
+                    domain={['auto', 'auto']}
+                    tick={{ fill: '#FBBF24', fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={42}
+                    tickFormatter={(v) => `${Math.round(Number(v))}`}
+                  />
+                )}
+                {sportMode === 'deficit' && (
+                  <YAxis
+                    yAxisId="metric"
+                    orientation="right"
+                    domain={['auto', 'auto']}
+                    tick={{ fill: '#34D399', fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={42}
+                    tickFormatter={(v) => `${Math.round(Number(v))}`}
+                  />
+                )}
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#131722',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: '16px',
+                    fontSize: '12px',
+                  }}
+                  labelFormatter={(l) => formatDateDe(String(l))}
+                  formatter={(value: unknown, name: string) => {
+                    if (value === null || value === undefined) return ['—', name];
+                    const raw = Number(value);
+                    if (name === 'srpe_load') return [`${Math.round(raw)} AU`, 'Einzeltag-Load'];
+                    if (name === 'srpe_load_7d') return [`${Math.round(raw).toLocaleString('de-DE')} AU`, '7T-Sport-Load'];
+                    if (name === tdeeKey) return [`${Math.round(raw)} kcal`, `Echter TDEE (${windowDays}T)`];
+                    if (name === 'energy_balance_14d') {
+                      const gWeek = Math.round((raw * 7 * 1000) / 7700);
+                      return [
+                        `${raw > 0 ? '+' : ''}${Math.round(raw)} kcal/T (${gWeek > 0 ? '+' : ''}${gWeek} g/W)`,
+                        'Physik. Bilanz (14T)',
+                      ];
+                    }
+                    return [String(value), name];
+                  }}
+                />
+                <Bar
+                  yAxisId="load"
+                  dataKey="srpe_load"
+                  fill="#2DD4BF"
+                  fillOpacity={0.22}
+                  radius={[3, 3, 0, 0]}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="load"
+                  type="monotone"
+                  dataKey="srpe_load_7d"
+                  stroke="#2DD4BF"
+                  strokeWidth={2.2}
+                  dot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+                {sportMode === 'tdee' && (
+                  <Line
+                    yAxisId="metric"
+                    type="monotone"
+                    dataKey={tdeeKey}
+                    stroke="#FBBF24"
+                    strokeWidth={2.6}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+                {sportMode === 'deficit' && (
+                  <ReferenceLine yAxisId="metric" y={0} stroke="rgba(255,255,255,0.22)" strokeDasharray="3 3" />
+                )}
+                {sportMode === 'deficit' && (
+                  <Line
+                    yAxisId="metric"
+                    type="monotone"
+                    dataKey="energy_balance_14d"
+                    stroke="#34D399"
+                    strokeWidth={2.5}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="flex items-center gap-4 flex-wrap text-[11px] text-slate-400 px-1">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-teal-400 rounded-full" /> 7T-Sport-Load (AU)
+            </span>
+            {sportMode === 'tdee' && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-amber-400 rounded-full" /> Echter TDEE ({windowDays}T)
+              </span>
+            )}
+            {sportMode === 'deficit' && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-emerald-400 rounded-full" /> Bilanz (negativ = Defizit)
+              </span>
+            )}
+          </div>
+
+          {sportImpact && (
+            <div className="rounded-2xl bg-[#0D1017] border border-white/[0.06] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-teal-300">
+                  High- vs. Low-Sport Split (Schwelle {sportImpact.medianLoad7d.toLocaleString('de-DE')} AU/W)
+                </span>
+                {sportMode !== 'load' && (
+                  <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                    {sportMode === 'tdee' && sportImpact.pearsonTdee !== null
+                      ? `r = ${sportImpact.pearsonTdee > 0 ? '+' : ''}${sportImpact.pearsonTdee.toFixed(2).replace('.', ',')}`
+                      : sportMode === 'deficit' && sportImpact.pearsonDeficit !== null
+                        ? `r = ${sportImpact.pearsonDeficit > 0 ? '+' : ''}${sportImpact.pearsonDeficit.toFixed(2).replace('.', ',')}`
+                        : null}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 tabular-nums">
+                <div className="rounded-xl bg-teal-500/[0.07] border border-teal-400/20 px-2.5 py-2">
+                  <p className="text-[10px] text-teal-300 font-semibold">
+                    ≥ {sportImpact.medianLoad7d.toLocaleString('de-DE')} (Ø {sportImpact.highLoadAvg.toLocaleString('de-DE')} AU)
+                  </p>
+                  <p className="text-xs font-extrabold text-white mt-0.5">
+                    {sportImpact.highTdeeAvg !== null ? `${sportImpact.highTdeeAvg} kcal TDEE` : '—'}
+                  </p>
+                  <p className="text-[10px] text-slate-300 mt-0.5">
+                    {sportImpact.highCalAvg !== null ? `Ø ${sportImpact.highCalAvg} kcal` : '—'}
+                    {sportImpact.highWeeklyGrams !== null
+                      ? ` · ${sportImpact.highWeeklyGrams > 0 ? '+' : ''}${sportImpact.highWeeklyGrams} g/W`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-2.5 py-2">
+                  <p className="text-[10px] text-slate-400 font-semibold">
+                    &lt; {sportImpact.medianLoad7d.toLocaleString('de-DE')} (Ø {sportImpact.lowLoadAvg.toLocaleString('de-DE')} AU)
+                  </p>
+                  <p className="text-xs font-extrabold text-slate-200 mt-0.5">
+                    {sportImpact.lowTdeeAvg !== null ? `${sportImpact.lowTdeeAvg} kcal TDEE` : '—'}
+                  </p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    {sportImpact.lowCalAvg !== null ? `Ø ${sportImpact.lowCalAvg} kcal` : '—'}
+                    {sportImpact.lowWeeklyGrams !== null
+                      ? ` · ${sportImpact.lowWeeklyGrams > 0 ? '+' : ''}${sportImpact.lowWeeklyGrams} g/W`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* FULL-PHASE WEEKLY COMPLIANCE + BINGE TRACKER */}
+      <section className="ember-card rounded-3xl p-4 space-y-3">
+        <div className="flex items-center gap-4">
           <ProgressRing
             percent={inspectedCompliance.ratePct ?? 0}
             size={84}
@@ -634,68 +1141,63 @@ export function AnalyticsTab({
           </ProgressRing>
           <div className="flex-1 min-w-0 space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <h3 className="text-sm font-bold text-white">Diet Compliance</h3>
+              <h3 className="text-sm font-bold text-white">
+                {range === 'phase' ? 'Wochen-Compliance (gesamt)' : 'Wochen-Compliance (2W)'}
+              </h3>
               <button
                 onClick={() => onOpenFormula(inspectedCompliance.breakdown)}
                 className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
-                title="Compliance-Regel anzeigen"
+                title="Compliance- & Binge-Regel anzeigen"
               >
                 <Info className="w-3.5 h-3.5" />
               </button>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed tabular-nums">
-              {inspectedCompliance.targetKcal !== null && inspectedCompliance.evaluatedDays > 0
-                ? `${inspectedCompliance.daysInTarget}/${inspectedCompliance.evaluatedDays} Tage im Korridor (${inspectedCompliance.minAllowedKcal}–${inspectedCompliance.maxAllowedKcal} kcal).`
-                : 'Lege unter Phasen ein Kalorienziel oder Zieldatum + TDEE fest.'}
+              {inspectedCompliance.targetKcal === null
+                ? 'Lege unter Phasen ein Kalorienziel oder Zieldatum + TDEE fest.'
+                : inspectedCompliance.evaluatedWeeks > 0
+                  ? `${inspectedCompliance.weeksInTarget}/${inspectedCompliance.evaluatedWeeks} ${
+                      inspectedCompliance.evaluatedWeeks === 1 ? 'Woche' : 'Wochen'
+                    } im 7T-Schnitt (${inspectedCompliance.minAllowedKcal}–${inspectedCompliance.maxAllowedKcal} kcal).`
+                  : 'Mindestens 4 Kalorientage in einer 7T-Woche benötigt.'}
             </p>
           </div>
-        </section>
+        </div>
 
-        <section className="ember-card rounded-3xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-teal-400" />
-              <h3 className="text-sm font-bold text-white">Trainingsload (8W)</h3>
-            </div>
-            <button
-              onClick={() => onOpenFormula(analytics.formulas.load)}
-              className="p-1 rounded-lg text-slate-400 hover:text-white"
-            >
-              <Info className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="h-28 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={weeklyLoadData} margin={{ top: 4, right: 2, left: -24, bottom: 0 }}>
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: '#7C8598', fontSize: 9 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis tick={{ fill: '#7C8598', fontSize: 9 }} axisLine={false} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#131722',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    borderRadius: '14px',
-                    fontSize: '11px',
-                  }}
-                />
-                <Bar dataKey="gym" name="Gym" stackId="a" fill="#FF7A45" radius={[0, 0, 3, 3]} isAnimationActive={false} />
-                <Bar
-                  dataKey="cardio"
-                  name="Cardio/Sonst."
-                  stackId="a"
-                  fill="#2DD4BF"
-                  radius={[3, 3, 0, 0]}
-                  isAnimationActive={false}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-      </div>
+        {inspectedCompliance.bingeThresholdKcal !== null && (
+          <button
+            onClick={() => onOpenFormula(inspectedCompliance.breakdown)}
+            className={`w-full text-left rounded-2xl border px-3.5 py-2 text-xs leading-snug transition tabular-nums ${
+              inspectedCompliance.bingeWarning
+                ? 'bg-rose-500/12 border-rose-400/35 text-rose-200'
+                : inspectedCompliance.bingeDays.length > 0
+                  ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                  : 'bg-white/[0.03] border-white/[0.06] text-slate-400'
+            }`}
+          >
+            {inspectedCompliance.bingeWarning ? (
+              <>
+                <strong className="text-rose-300">
+                  ⚠️ {inspectedCompliance.bingeDays.length} Ausreißer / Binge-Tage (&gt;{' '}
+                  {inspectedCompliance.bingeThresholdKcal} kcal)
+                </strong>{' '}
+                — häufige Binges deuten auf ein zu aggressives Kalorienziel hin.
+              </>
+            ) : inspectedCompliance.bingeDays.length > 0 ? (
+              <>
+                <strong className="text-amber-300">
+                  ⚡ {inspectedCompliance.bingeDays.length}{' '}
+                  {inspectedCompliance.bingeDays.length === 1 ? 'Ausreißer-Tag' : 'Ausreißer-Tage'} (&gt;{' '}
+                  {inspectedCompliance.bingeThresholdKcal} kcal)
+                </strong>{' '}
+                im Zeitraum — Details im (i)-Inspector.
+              </>
+            ) : (
+              <>✓ 0 Ausreißer / Binge-Tage (&gt; {inspectedCompliance.bingeThresholdKcal} kcal) im Zeitraum</>
+            )}
+          </button>
+        )}
+      </section>
     </div>
   );
 }

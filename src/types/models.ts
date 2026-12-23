@@ -8,6 +8,7 @@ export type WorkoutType =
   | 'walk_indoor'
   | 'bicycle'
   | 'swim'
+  | 'physio'
   | 'motorcycle'
   | 'other';
 
@@ -15,16 +16,17 @@ export type CardioZone = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5';
 
 export const WORKOUT_META: Record<
   WorkoutType,
-  { label: string; shortLabel: string; supportsZone: boolean; defaultDuration: number; defaultRpe: number }
+  { emoji: string; label: string; shortLabel: string; supportsZone: boolean; defaultDuration: number; defaultRpe: number }
 > = {
-  gym: { label: 'Gym', shortLabel: 'Gym', supportsZone: false, defaultDuration: 60, defaultRpe: 7 },
-  run: { label: 'Laufen', shortLabel: 'Run', supportsZone: true, defaultDuration: 45, defaultRpe: 6 },
-  walk: { label: 'Walk / Hike', shortLabel: 'Walk', supportsZone: true, defaultDuration: 45, defaultRpe: 3 },
-  walk_indoor: { label: 'Walk (Indoor)', shortLabel: 'Indoor', supportsZone: true, defaultDuration: 30, defaultRpe: 2 },
-  bicycle: { label: 'Radfahren', shortLabel: 'Bike', supportsZone: true, defaultDuration: 60, defaultRpe: 5 },
-  swim: { label: 'Schwimmen', shortLabel: 'Swim', supportsZone: true, defaultDuration: 45, defaultRpe: 6 },
-  motorcycle: { label: 'Motorrad', shortLabel: 'Moto', supportsZone: false, defaultDuration: 90, defaultRpe: 4 },
-  other: { label: 'Sonstiges', shortLabel: 'Other', supportsZone: true, defaultDuration: 45, defaultRpe: 5 },
+  gym: { emoji: '🏋️', label: 'Gym', shortLabel: 'Gym', supportsZone: false, defaultDuration: 60, defaultRpe: 7 },
+  run: { emoji: '🏃', label: 'Laufen', shortLabel: 'Laufen', supportsZone: true, defaultDuration: 45, defaultRpe: 6 },
+  walk: { emoji: '🚶', label: 'Walk / Hike', shortLabel: 'Walk', supportsZone: true, defaultDuration: 45, defaultRpe: 3 },
+  walk_indoor: { emoji: '👟', label: 'Laufband', shortLabel: 'Indoor', supportsZone: true, defaultDuration: 30, defaultRpe: 2 },
+  bicycle: { emoji: '🚴', label: 'Radfahren', shortLabel: 'Rad', supportsZone: true, defaultDuration: 60, defaultRpe: 5 },
+  swim: { emoji: '🏊', label: 'Schwimmen', shortLabel: 'Schwimm', supportsZone: true, defaultDuration: 45, defaultRpe: 6 },
+  physio: { emoji: '🩺', label: 'Physio', shortLabel: 'Physio', supportsZone: false, defaultDuration: 45, defaultRpe: 3 },
+  motorcycle: { emoji: '🏍️', label: 'Motorrad', shortLabel: 'Motorrad', supportsZone: false, defaultDuration: 90, defaultRpe: 4 },
+  other: { emoji: '⚡', label: 'Sonstiges', shortLabel: 'Sonst.', supportsZone: true, defaultDuration: 45, defaultRpe: 5 },
 };
 
 export const CARDIO_ZONES: CardioZone[] = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5'];
@@ -36,6 +38,12 @@ export interface DailyLog {
   calories: number | null;
   calories_estimated: boolean;
   waist_cm: number | null;
+  /** Optional raw steps from watch/phone */
+  steps?: number | null;
+  /** Optional everyday commute cycling in minutes (converted to NEAT steps, 0 AU training load) */
+  commute_bike_min?: number | null;
+  /** Optional explicit rest-day marker (0 AU load) */
+  rest_day?: boolean;
   note: string | null;
   updated_at: string;
 }
@@ -100,8 +108,17 @@ export interface DailyComputedPoint {
   calories: number | null;
   calories_estimated: boolean;
   waist_cm: number | null;
+  steps: number | null;
+  commute_bike_min: number | null;
+  /** Effective NEAT steps: raw steps + commute_bike_min * 110 */
+  neat_steps: number | null;
+  /** Rolling 7-day average NEAT steps */
+  neat_steps_7d: number | null;
+  rest_day: boolean;
   note: string | null;
   srpe_load: number;
+  /** Rolling 7-day total sRPE training load (AU) */
+  srpe_load_7d: number;
   workout_count: number;
   /** Rolling 14-day physical energy balance (negative = deficit, positive = surplus) */
   energy_balance_14d: number | null;
@@ -160,6 +177,9 @@ export interface AnalyticsSummary {
   /** Weekly sRPE training load (last 7 days vs prior 7 days) */
   weeklyLoadCurrent: number;
   weeklyLoadPrevious: number;
+  /** Rolling 14-day NEAT steps average (raw steps + commute bike equivalent) */
+  avgNeatSteps14d: number | null;
+  trackedNeatDays14d: number;
   /** Plateau / progress checker */
   plateau: PlateauAssessment;
   /** Optional goal plan (target weight + target date projection) */

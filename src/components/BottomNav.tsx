@@ -1,6 +1,6 @@
-import { Flame, TrendingUp, CalendarDays, Layers } from 'lucide-react';
+import { ClipboardCheck, Flame, TrendingUp, CalendarDays, Layers } from 'lucide-react';
 
-export type AppTab = 'today' | 'analytics' | 'history' | 'phases';
+export type AppTab = 'today' | 'trend' | 'analytics' | 'history' | 'phases';
 
 interface BottomNavProps {
   active: AppTab;
@@ -9,7 +9,8 @@ interface BottomNavProps {
 }
 
 const ITEMS: { id: AppTab; label: string; icon: typeof Flame }[] = [
-  { id: 'today', label: 'Heute', icon: Flame },
+  { id: 'trend', label: 'Übersicht', icon: Flame },
+  { id: 'today', label: 'Check-In', icon: ClipboardCheck },
   { id: 'analytics', label: 'Analyse', icon: TrendingUp },
   { id: 'history', label: 'Verlauf', icon: CalendarDays },
   { id: 'phases', label: 'Phasen', icon: Layers },
@@ -20,8 +21,8 @@ export function BottomNav({ active, onChange, phaseMode }: BottomNavProps) {
   const activeBg = phaseMode === 'cut' ? 'bg-[#FF6B35]/15' : 'bg-[#2DD4BF]/15';
 
   return (
-    <nav className="fixed bottom-0 inset-x-0 z-40 pointer-events-none px-3 pb-3 sm:pb-4">
-      <div className="pointer-events-auto max-w-lg mx-auto rounded-3xl bg-[#131722]/90 backdrop-blur-xl border border-white/[0.08] shadow-2xl px-2 py-1.5 grid grid-cols-4 gap-1">
+    <nav className="fixed bottom-0 inset-x-0 z-40 pointer-events-none px-2.5 pb-3 sm:pb-4">
+      <div className="pointer-events-auto max-w-lg mx-auto rounded-3xl bg-[#131722]/90 backdrop-blur-xl border border-white/[0.08] shadow-2xl px-1.5 py-1.5 grid grid-cols-5 gap-0.5">
         {ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = active === item.id;
@@ -34,7 +35,7 @@ export function BottomNav({ active, onChange, phaseMode }: BottomNavProps) {
               }`}
             >
               <Icon className={`w-5 h-5 ${isActive ? 'scale-105' : ''} transition-transform`} />
-              <span className="text-[11px] font-semibold tracking-tight">{item.label}</span>
+              <span className="text-[10px] font-semibold tracking-tight">{item.label}</span>
             </button>
           );
         })}

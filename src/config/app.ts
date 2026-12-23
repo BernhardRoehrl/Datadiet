@@ -7,4 +7,5 @@ export const APP_CONFIG = {
   defaultCutTargetPctPerWeek: -0.5, // -0.5% BW/week
   defaultGainTargetGramsPerWeek: 100, // +100 g/week
   defaultComplianceToleranceKcal: 120,
+  commuteBikeStepsPerMin: 110, // Alltagsradeln (~4 METs) -> NEAT-Schritte/min (0 AU Trainingsload)
 } as const;

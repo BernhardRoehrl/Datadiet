@@ -11,6 +11,7 @@ import {
   BarChart3,
   Target,
   Flame,
+  Sparkles,
 } from 'lucide-react';
 import type { GoalStrategy, Phase } from '../types/models';
 import { formatDateDe, parseDeDateToIso } from '../lib/dates';
@@ -19,6 +20,7 @@ import {
   exportBackupJson,
   exportDailyCsv,
   importBackupJson,
+  loadDemoBackup,
   triggerFileDownload,
 } from '../lib/exportImport';
 import { DateInputDe } from './DateInputDe';
@@ -81,6 +83,7 @@ export function PhasesDataTab({
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError?: boolean } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmDemo, setConfirmDemo] = useState(false);
 
   const isCut = (activePhase?.mode ?? 'cut') === 'cut';
 
@@ -147,6 +150,22 @@ export function PhasesDataTab({
       });
     } finally {
       if (jsonInputRef.current) jsonInputRef.current.value = '';
+    }
+  }
+
+  async function handleLoadDemo() {
+    try {
+      const res = await loadDemoBackup();
+      await onReloadAll(true);
+      setConfirmDemo(false);
+      setStatusMessage({
+        text: `Demo-Daten geladen: ${res.logs} Tage, ${res.workouts} Workouts, ${res.phases} Beispiel-Cuts.`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        text: `Fehler beim Laden der Demo-Daten: ${(err as Error).message}`,
+        isError: true,
+      });
     }
   }
 
@@ -351,11 +370,15 @@ export function PhasesDataTab({
                     >
                       <BarChart3 className="w-3.5 h-3.5" /> Analyse
                     </button>
-                    {!isActive && (
+                    {sortedPhases.length > 1 && (
                       <button
                         onClick={() => onDeletePhase(p.id)}
                         className="p-1.5 rounded-xl text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                        title="Phasen-Block entfernen (Tagesdaten bleiben erhalten)"
+                        title={
+                          isActive
+                            ? 'Aktive Phase entfernen (vorherige Phase wird reaktiviert, Tagesdaten bleiben erhalten)'
+                            : 'Phasen-Block entfernen (Tagesdaten bleiben erhalten)'
+                        }
                         aria-label="Phase entfernen"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -441,6 +464,42 @@ export function PhasesDataTab({
             {statusMessage.text}
           </div>
         )}
+
+        {/* Demo Dataset Loader for New Users / Exploration */}
+        <div className="pt-2 border-t border-white/[0.05] space-y-2">
+          {!confirmDemo ? (
+            <button
+              onClick={() => {
+                if (totalLogs === 0) void handleLoadDemo();
+                else setConfirmDemo(true);
+              }}
+              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-2xl bg-indigo-500/10 hover:bg-indigo-500/18 border border-indigo-400/25 text-xs font-bold text-indigo-200 transition"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-indigo-300" />
+              Beispiel-Cuts zum Ausprobieren laden (Demo)
+            </button>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-2xl bg-indigo-500/12 border border-indigo-400/30 p-3">
+              <span className="text-xs text-indigo-100 font-semibold">
+                Lokale Daten durch Demo-Cuts ersetzen?
+              </span>
+              <div className="flex gap-1.5 shrink-0">
+                <button
+                  onClick={() => setConfirmDemo(false)}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 text-xs text-white"
+                >
+                  Nein
+                </button>
+                <button
+                  onClick={handleLoadDemo}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-500 text-xs font-bold text-white"
+                >
+                  Ja, laden
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="pt-2 border-t border-white/[0.05]">
           {!confirmClear ? (

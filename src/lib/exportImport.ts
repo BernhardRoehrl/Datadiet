@@ -1,5 +1,6 @@
 import type { DailyLog, Phase, Workout } from '../types/models';
 import { db } from '../db/database';
+import { computeNeatSteps } from './analytics';
 import { todayIso } from './dates';
 
 export interface EmberBackupPayload {
@@ -59,17 +60,37 @@ export async function importBackupJson(
     }
 
     // Merge mode: preserve existing data and add/update incoming entries
+    const existingLogs = await db.daily_logs.toArray();
     if (logs.length) await db.daily_logs.bulkPut(logs);
     if (workouts.length) await db.workouts.bulkPut(workouts);
 
     if (phases.length) {
       const existingPhases = await db.phases.toArray();
+      const incomingHasActive = phases.some((p) => p.end_date === null);
+
+      // Drop untouched auto-seeded placeholder "Aktuelle Phase" (created on empty DB launch)
+      // when incoming backup brings real phases, so it never closes the user's actual active phase.
+      const keptExistingPhases: Phase[] = [];
+      for (const p of existingPhases) {
+        const isAutoPlaceholder =
+          p.name === 'Aktuelle Phase' &&
+          p.end_date === null &&
+          p.target_weight_kg == null &&
+          p.target_date == null;
+        const hasLogsInPhase = existingLogs.some((l) => l.date >= p.start_date);
+        if (isAutoPlaceholder && (existingLogs.length === 0 || (!hasLogsInPhase && incomingHasActive))) {
+          await db.phases.delete(p.id);
+          continue;
+        }
+        keptExistingPhases.push(p);
+      }
+
       const maxImportedLogDate =
         logs.length > 0 ? [...logs].sort((a, b) => a.date.localeCompare(b.date))[logs.length - 1].date : null;
 
       // Combine existing + incoming, ensuring only the newest open-ended phase stays active (end_date === null)
       const combinedMap = new Map<string, Phase>();
-      for (const p of existingPhases) combinedMap.set(p.id, p);
+      for (const p of keptExistingPhases) combinedMap.set(p.id, p);
       for (const p of phases) combinedMap.set(p.id, { ...p });
 
       const combined = Array.from(combinedMap.values()).sort((a, b) => a.start_date.localeCompare(b.start_date));
@@ -125,6 +146,10 @@ export async function exportDailyCsv(): Promise<string> {
     'calories',
     'calories_estimated',
     'waist_cm',
+    'steps',
+    'commute_bike_min',
+    'neat_steps',
+    'rest_day',
     'workouts_summary',
     'srpe_load',
     'note',
@@ -136,6 +161,7 @@ export async function exportDailyCsv(): Promise<string> {
       .map((w) => `${w.type}${w.zone ? `(${w.zone})` : ''}:${w.duration_min}m@RPE${w.rpe}`)
       .join(' | ');
     const load = ws.reduce((sum, w) => sum + w.duration_min * w.rpe, 0);
+    const neatSteps = computeNeatSteps(l.steps, l.commute_bike_min);
 
     return [
       l.date,
@@ -143,6 +169,10 @@ export async function exportDailyCsv(): Promise<string> {
       l.calories ?? '',
       l.calories_estimated ? 'true' : 'false',
       l.waist_cm ?? '',
+      l.steps ?? '',
+      l.commute_bike_min ?? '',
+      neatSteps ?? '',
+      l.rest_day ? 'true' : 'false',
       summary,
       load > 0 ? load : '',
       l.note ?? '',
@@ -168,4 +198,13 @@ export function triggerFileDownload(content: string, filename: string, mimeType:
 
 export function defaultBackupFilename(ext: 'json' | 'csv'): string {
   return `datadiet-backup-${todayIso()}.${ext}`;
+}
+
+export async function loadDemoBackup(): Promise<{ logs: number; workouts: number; phases: number }> {
+  const res = await fetch('./demo-datadiet.json');
+  if (!res.ok) {
+    throw new Error('Demo-Daten konnten nicht geladen werden.');
+  }
+  const text = await res.text();
+  return importBackupJson(text, 'replace');
 }

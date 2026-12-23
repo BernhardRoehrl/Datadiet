@@ -31,6 +31,19 @@ function formatNum(n: number, decimals = 1): string {
   return n.toFixed(decimals).replace('.', ',');
 }
 
+export function computeNeatSteps(
+  steps?: number | null,
+  commuteBikeMin?: number | null
+): number | null {
+  const rawSteps = steps != null && Number.isFinite(steps) && steps > 0 ? Math.round(steps) : null;
+  const bikeMin =
+    commuteBikeMin != null && Number.isFinite(commuteBikeMin) && commuteBikeMin > 0
+      ? Math.round(commuteBikeMin)
+      : null;
+  if (rawSteps === null && bikeMin === null) return null;
+  return (rawSteps ?? 0) + (bikeMin ?? 0) * APP_CONFIG.commuteBikeStepsPerMin;
+}
+
 export function computeAnalytics(
   logs: DailyLog[],
   workouts: Workout[],
@@ -70,6 +83,8 @@ export function computeAnalytics(
       complianceEvaluatedDays: 0,
       weeklyLoadCurrent: 0,
       weeklyLoadPrevious: 0,
+      avgNeatSteps14d: null,
+      trackedNeatDays14d: 0,
       plateau: {
         level: 'insufficient_data',
         headline: 'Daten sammeln',
@@ -104,6 +119,9 @@ export function computeAnalytics(
         l.weight_kg !== null ||
         l.calories !== null ||
         l.waist_cm !== null ||
+        (l.steps ?? null) !== null ||
+        (l.commute_bike_min ?? null) !== null ||
+        Boolean(l.rest_day) ||
         (l.note !== null && l.note.trim() !== '') ||
         (workoutsByDate.get(l.date)?.length ?? 0) > 0
     )
@@ -135,6 +153,8 @@ export function computeAnalytics(
       complianceEvaluatedDays: 0,
       weeklyLoadCurrent: 0,
       weeklyLoadPrevious: 0,
+      avgNeatSteps14d: null,
+      trackedNeatDays14d: 0,
       plateau: {
         level: 'insufficient_data',
         headline: 'Daten sammeln',
@@ -200,8 +220,14 @@ export function computeAnalytics(
       calories: log?.calories ?? null,
       calories_estimated: log?.calories_estimated ?? false,
       waist_cm: log?.waist_cm ?? null,
+      steps: log?.steps ?? null,
+      commute_bike_min: log?.commute_bike_min ?? null,
+      neat_steps: computeNeatSteps(log?.steps, log?.commute_bike_min),
+      neat_steps_7d: null,
+      rest_day: Boolean(log?.rest_day && ws.length === 0),
       note: log?.note ?? null,
       srpe_load: srpe,
+      srpe_load_7d: 0,
       workout_count: ws.length,
       energy_balance_14d: null,
       tdee_14d: null,
@@ -209,6 +235,26 @@ export function computeAnalytics(
       avg_calories_14d: null,
     };
   });
+
+  // Compute rolling 7-day average NEAT steps & rolling 7-day sRPE training load (AU)
+  for (let i = 0; i < series.length; i++) {
+    let sum = 0;
+    let cnt = 0;
+    let loadSum = 0;
+    const from = Math.max(0, i - 6);
+    for (let k = from; k <= i; k++) {
+      const ns = series[k].neat_steps;
+      if (ns !== null) {
+        sum += ns;
+        cnt++;
+      }
+      loadSum += series[k].srpe_load;
+    }
+    if (cnt >= 3 || (cnt > 0 && series[i].neat_steps !== null)) {
+      series[i].neat_steps_7d = Math.round(sum / cnt);
+    }
+    series[i].srpe_load_7d = Math.round(loadSum);
+  }
 
   // Helper to compute rolling window metrics ending at index `idx`
   function computeWindowAt(idx: number, win: number) {
@@ -541,6 +587,21 @@ export function computeAnalytics(
   const activePhasePoints = activePhase ? series.filter((p) => p.date >= activePhase.start_date) : series;
   const compliance = evaluatePhaseCompliance(activePhasePoints, activePhase, effectiveTargetCalories);
 
+  // 14-day rolling NEAT steps average for active phase
+  const neatStart14 = addDays(evalDate, -13);
+  const effectiveNeatStart =
+    activePhase && activePhase.start_date > neatStart14 ? activePhase.start_date : neatStart14;
+  let neatSum14 = 0;
+  let trackedNeatDays14d = 0;
+  for (let i = 0; i <= evalIdx; i++) {
+    const p = series[i];
+    if (p.date >= effectiveNeatStart && p.neat_steps !== null) {
+      neatSum14 += p.neat_steps;
+      trackedNeatDays14d++;
+    }
+  }
+  const avgNeatSteps14d = trackedNeatDays14d > 0 ? Math.round(neatSum14 / trackedNeatDays14d) : null;
+
   return {
     latestDate: latestPoint.date,
     latestWeightKg: latestPoint.weight_kg,
@@ -566,6 +627,8 @@ export function computeAnalytics(
     complianceEvaluatedDays: compliance.evaluatedDays,
     weeklyLoadCurrent,
     weeklyLoadPrevious,
+    avgNeatSteps14d,
+    trackedNeatDays14d,
     plateau,
     goalPlan,
     formulas: {
@@ -937,26 +1000,50 @@ function computeGoalPlan(
   };
 }
 
+export interface ComplianceWeekDetail {
+  startDate: string;
+  endDate: string;
+  avgKcal: number;
+  trackedDays: number;
+  compliant: boolean;
+}
+
+export interface BingeDayDetail {
+  date: string;
+  calories: number;
+  overByKcal: number;
+}
+
 export interface ComplianceResult {
   ratePct: number | null;
+  weeksInTarget: number;
+  evaluatedWeeks: number;
   daysInTarget: number;
   evaluatedDays: number;
   targetKcal: number | null;
   minAllowedKcal: number | null;
   maxAllowedKcal: number | null;
   avgIntakeKcal: number | null;
+  bingeThresholdKcal: number | null;
+  bingeDays: BingeDayDetail[];
+  bingeWarning: boolean;
+  weeks: ComplianceWeekDetail[];
   breakdown: FormulaBreakdown;
 }
 
 /**
- * Evaluates Diet Compliance over the most recent up to 14 tracked calorie days of a phase.
- * Cut corridor: [target - 400, target + 150] kcal (under-eating cleanly doesn't count as a fail!)
- * Gain corridor: [target - 150, target + 250] kcal.
+ * Evaluates Weekly Diet Compliance based on 7-day weekly averages + detects extreme Cheat/Binge days.
+ * - scope 'recent14': evaluates up to the last 2 weeks (14 days) for the live Übersicht cockpit.
+ * - scope 'full_phase': evaluates all 7-day weeks of the phase (historical review in Analyse).
+ * Cut weekly average corridor: [target - 400, target + 150] kcal.
+ * Gain weekly average corridor: [target - 150, target + 250] kcal.
+ * Cheat/Binge day threshold: Cut > target + 500 kcal, Gain > target + 600 kcal.
  */
 export function evaluatePhaseCompliance(
   phasePoints: DailyComputedPoint[],
   phase: Phase | null,
-  explicitTargetKcal: number | null
+  explicitTargetKcal: number | null,
+  scope: 'recent14' | 'full_phase' = 'recent14'
 ): ComplianceResult {
   const mode = phase?.mode ?? 'cut';
   const targetKcal = explicitTargetKcal ?? phase?.target_calories ?? null;
@@ -964,16 +1051,22 @@ export function evaluatePhaseCompliance(
   if (targetKcal === null) {
     return {
       ratePct: null,
+      weeksInTarget: 0,
+      evaluatedWeeks: 0,
       daysInTarget: 0,
       evaluatedDays: 0,
       targetKcal: null,
       minAllowedKcal: null,
       maxAllowedKcal: null,
       avgIntakeKcal: null,
+      bingeThresholdKcal: null,
+      bingeDays: [],
+      bingeWarning: false,
+      weeks: [],
       breakdown: {
-        title: 'Diet Compliance',
+        title: 'Wochen-Compliance & Ausreißer',
         summary: 'Kein Kalorienziel (oder Zielplan + TDEE) für diesen Block hinterlegt.',
-        formula: 'Prüft, wie viele der letzten 14 getrackten Tage im Kalorien-Korridor lagen.',
+        formula: 'Prüft, wie viele 7-Tage-Wochenschnitte im Ziel-Korridor lagen + erkennt Binge-Tage.',
         steps: ['Lege unter Phasen ein Kalorienziel oder Zieldatum + Start-TDEE fest.'],
       },
     };
@@ -981,57 +1074,517 @@ export function evaluatePhaseCompliance(
 
   const minAllowed = mode === 'cut' ? targetKcal - 400 : targetKcal - 150;
   const maxAllowed = mode === 'cut' ? targetKcal + 150 : targetKcal + 250;
+  const bingeThreshold = mode === 'cut' ? targetKcal + 500 : targetKcal + 600;
 
   const calDays = phasePoints.filter((p) => p.calories !== null);
-  const window = calDays.slice(-14);
-  let daysInTarget = 0;
-  let sum = 0;
-  let overDays = 0;
-  let underDays = 0;
-
-  for (const p of window) {
-    const c = p.calories!;
-    sum += c;
-    if (c >= minAllowed && c <= maxAllowed) {
-      daysInTarget++;
-    } else if (c > maxAllowed) {
-      overDays++;
-    } else {
-      underDays++;
-    }
+  if (calDays.length === 0) {
+    return {
+      ratePct: null,
+      weeksInTarget: 0,
+      evaluatedWeeks: 0,
+      daysInTarget: 0,
+      evaluatedDays: 0,
+      targetKcal,
+      minAllowedKcal: minAllowed,
+      maxAllowedKcal: maxAllowed,
+      avgIntakeKcal: null,
+      bingeThresholdKcal: bingeThreshold,
+      bingeDays: [],
+      bingeWarning: false,
+      weeks: [],
+      breakdown: {
+        title: `Wochen-Compliance (${phase?.name ?? 'Aktiver Block'})`,
+        summary: 'Noch keine Kalorientage im Block erfasst.',
+        formula: `7T-Wochenschnitt im Korridor ${minAllowed}–${maxAllowed} kcal · Binge-Schwelle > ${bingeThreshold} kcal`,
+        steps: ['Trage mindestens 4 Kalorientage in einer 7-Tage-Woche ein.'],
+      },
+    };
   }
 
-  const evaluatedDays = window.length;
-  const ratePct = evaluatedDays > 0 ? Math.round((daysInTarget / evaluatedDays) * 100) : null;
-  const avgIntakeKcal = evaluatedDays > 0 ? Math.round(sum / evaluatedDays) : null;
+  const endIso = calDays[calDays.length - 1].date;
+  const phaseStartIso = phase?.start_date ?? calDays[0].date;
+  const evalSpanStart =
+    scope === 'recent14'
+      ? addDays(endIso, -13) > phaseStartIso
+        ? addDays(endIso, -13)
+        : phaseStartIso
+      : phaseStartIso;
+
+  // Build 7-day week buckets backwards from endIso
+  const maxWeeks = scope === 'recent14' ? 2 : 104;
+  const weeks: ComplianceWeekDetail[] = [];
+  for (let w = 0; w < maxWeeks; w++) {
+    const wEnd = addDays(endIso, -w * 7);
+    if (wEnd < evalSpanStart) break;
+    const rawStart = addDays(wEnd, -6);
+    const wStart = rawStart < evalSpanStart ? evalSpanStart : rawStart;
+
+    const inWeek = calDays.filter((p) => p.date >= wStart && p.date <= wEnd);
+    if (inWeek.length >= 4) {
+      const avgKcal = Math.round(inWeek.reduce((s, p) => s + (p.calories ?? 0), 0) / inWeek.length);
+      weeks.push({
+        startDate: wStart,
+        endDate: wEnd,
+        avgKcal,
+        trackedDays: inWeek.length,
+        compliant: avgKcal >= minAllowed && avgKcal <= maxAllowed,
+      });
+    }
+  }
+  weeks.reverse(); // chronological order
+
+  const evaluatedWeeks = weeks.length;
+  const weeksInTarget = weeks.filter((w) => w.compliant).length;
+  const ratePct = evaluatedWeeks > 0 ? Math.round((weeksInTarget / evaluatedWeeks) * 100) : null;
+
+  const spanCalDays = calDays.filter((p) => p.date >= evalSpanStart && p.date <= endIso);
+  const avgIntakeKcal =
+    spanCalDays.length > 0
+      ? Math.round(spanCalDays.reduce((s, p) => s + (p.calories ?? 0), 0) / spanCalDays.length)
+      : null;
+
+  const bingeDays: BingeDayDetail[] = spanCalDays
+    .filter((p) => (p.calories ?? 0) > bingeThreshold)
+    .map((p) => ({
+      date: p.date,
+      calories: p.calories!,
+      overByKcal: p.calories! - targetKcal,
+    }));
+
+  // Warn if >= 2 binge/cheat days in 2 weeks, or recurring >= ~0.75/week over longer phases
+  const bingeWarning =
+    scope === 'recent14'
+      ? bingeDays.length >= 2
+      : bingeDays.length >= 2 && bingeDays.length / Math.max(1, evaluatedWeeks) >= 0.75;
+
+  const steps: string[] = [
+    `Richtwert: ${targetKcal} kcal/Tag · 7T-Wochenkorridor: ${minAllowed} – ${maxAllowed} kcal`,
+    `Ausgewertet (${scope === 'full_phase' ? 'gesamter Block' : 'letzte 2 Wochen'}): ${weeksInTarget} von ${evaluatedWeeks} Wochen im Korridor (min. 4 getrackte Tage/Woche)`,
+  ];
+
+  for (const wk of weeks.slice(-6)) {
+    steps.push(
+      `Woche ${formatDateDe(wk.startDate)} – ${formatDateDe(wk.endDate)}: Ø ${wk.avgKcal} kcal (${wk.trackedDays}T) ${wk.compliant ? '✓' : '✗'}`
+    );
+  }
+
+  steps.push(
+    `Ausreißer / Binge-Tage (> ${bingeThreshold} kcal): ${bingeDays.length}${
+      bingeDays.length > 0
+        ? ' → ' +
+          bingeDays
+            .slice(-4)
+            .map((b) => `${formatDateDe(b.date)} (${b.calories} kcal, +${b.overByKcal})`)
+            .join(', ')
+        : ''
+    }`
+  );
 
   return {
     ratePct,
-    daysInTarget,
-    evaluatedDays,
+    weeksInTarget,
+    evaluatedWeeks,
+    daysInTarget: weeksInTarget,
+    evaluatedDays: evaluatedWeeks,
     targetKcal,
     minAllowedKcal: minAllowed,
     maxAllowedKcal: maxAllowed,
     avgIntakeKcal,
+    bingeThresholdKcal: bingeThreshold,
+    bingeDays,
+    bingeWarning,
+    weeks,
     breakdown: {
-      title: `Diet Compliance (${phase?.name ?? 'Aktiver Block'})`,
+      title: `Wochen-Compliance (${phase?.name ?? 'Aktiver Block'}${scope === 'full_phase' ? ' · Gesamt' : ' · 2W'})`,
       summary:
         ratePct !== null
-          ? `${ratePct}% (${daysInTarget} von ${evaluatedDays} Tagen im Korridor)`
-          : 'Noch keine Kalorientage im Block.',
-      formula:
-        mode === 'cut'
-          ? `Cut-Korridor: Ziel − 400 bis Ziel + 150 kcal (${minAllowed} – ${maxAllowed} kcal)`
-          : `Gain-Korridor: Ziel − 150 bis Ziel + 250 kcal (${minAllowed} – ${maxAllowed} kcal)`,
+          ? `${ratePct}% (${weeksInTarget} von ${evaluatedWeeks} Wochen im 7T-Schnitt) · ${bingeDays.length} Ausreißer`
+          : `Noch keine volle 7T-Woche (min. 4 Kalorientage) · ${bingeDays.length} Ausreißer`,
+      formula: `7T-Wochenschnitt in [${minAllowed} – ${maxAllowed} kcal] · Ausreißer-Schwelle > ${bingeThreshold} kcal`,
+      steps,
+      caveat: bingeWarning
+        ? 'Mehrere deutliche Ausreißer (> +500 kcal über Ziel) deuten darauf hin, dass dein aktuelles Defizit zu aggressiv sein könnte und regelmäßig Binge-Tage provoziert – ein etwas moderateres Ziel bringt oft besseren Gesamtfortschritt.'
+        : 'Einzelne etwas höhere Tage sind völlig okay, solange der 7-Tage-Wochenschnitt passt. Nur echte Ausreißer (> +500 kcal über Ziel) werden separat als Binge/Cheat-Risiko markiert.',
+    },
+  };
+}
+
+/**
+ * Builds phase-scoped formula breakdowns for the AnalyticsTab (i) inspectors so inspecting
+ * historical phases (e.g. Cut 2025 / Cut 2026) always shows that phase's real numbers.
+ */
+export function buildPhaseInspectorFormulas(
+  points: DailyComputedPoint[],
+  phase: Phase | null,
+  windowDays: 14 | 28
+): {
+  trend: FormulaBreakdown;
+  tdee: FormulaBreakdown;
+  balance: FormulaBreakdown;
+  neat: FormulaBreakdown;
+} {
+  const label = phase?.name ?? 'Ausgewählter Zeitraum';
+  const span =
+    points.length > 0
+      ? `${formatDateDe(points[0].date)} – ${formatDateDe(points[points.length - 1].date)}`
+      : '—';
+
+  const withTrend = points.filter((p) => p.trend_kg !== null);
+  const startT = withTrend[0]?.trend_kg ?? null;
+  const endT = withTrend[withTrend.length - 1]?.trend_kg ?? null;
+  const deltaKg = startT !== null && endT !== null ? round2(endT - startT) : null;
+  const weightCount = points.filter((p) => p.weight_kg !== null).length;
+
+  const calPoints = points.filter((p) => p.calories !== null);
+  const avgCal =
+    calPoints.length > 0
+      ? Math.round(calPoints.reduce((s, p) => s + (p.calories ?? 0), 0) / calPoints.length)
+      : null;
+
+  const tdeeKey = windowDays === 28 ? 'tdee_28d' : 'tdee_14d';
+  const tdeePoints = points.filter((p) => p[tdeeKey] !== null);
+  const avgTdee =
+    tdeePoints.length > 0
+      ? Math.round(tdeePoints.reduce((s, p) => s + (p[tdeeKey] ?? 0), 0) / tdeePoints.length)
+      : null;
+
+  const balPoints = points.filter((p) => p.energy_balance_14d !== null);
+  const avgBal =
+    balPoints.length > 0
+      ? Math.round(balPoints.reduce((s, p) => s + (p.energy_balance_14d ?? 0), 0) / balPoints.length)
+      : null;
+
+  const neatPoints = points.filter((p) => p.neat_steps !== null);
+  const avgNeat =
+    neatPoints.length > 0
+      ? Math.round(neatPoints.reduce((s, p) => s + (p.neat_steps ?? 0), 0) / neatPoints.length)
+      : null;
+  const bikeDays = neatPoints.filter((p) => (p.commute_bike_min ?? 0) > 0).length;
+
+  return {
+    trend: {
+      title: `EWMA Trendgewicht (${label})`,
+      summary:
+        startT !== null && endT !== null && deltaKg !== null
+          ? `${formatNum(startT, 1)} → ${formatNum(endT, 1)} kg (${formatSigned(deltaKg, 1, ' kg')})`
+          : 'Keine Trenddaten im Zeitraum.',
+      formula: 'Trend(t) = 0,85 × Trend(t−1) + 0,15 × Waage(t)',
       steps: [
-        `Richtwert: ${targetKcal} kcal/Tag`,
-        `Ausgewertet: letzte ${evaluatedDays} getrackte Tage im Block (Ø ${avgIntakeKcal ?? '—'} kcal/Tag)`,
-        `Im Korridor: ${daysInTarget} Tage · Darüber: ${overDays} · Deutlich darunter: ${underDays}`,
+        `Zeitraum: ${span} (${points.length} Kalendertage)`,
+        `Erfasste Wiegetage: ${weightCount}`,
+        startT !== null && endT !== null && deltaKg !== null
+          ? `Trend-Delta: ${formatNum(startT, 2)} kg → ${formatNum(endT, 2)} kg (${formatSigned(deltaKg, 2, ' kg')})`
+          : 'Zu wenige Wiegedaten für ein Delta.',
       ],
+    },
+    tdee: {
+      title: `Echter TDEE vs. Zufuhr (${label})`,
+      summary:
+        avgTdee !== null
+          ? `Ø TDEE (${windowDays}T-Fenster): ${avgTdee} kcal · Ø Zufuhr: ${avgCal ?? '—'} kcal`
+          : 'Noch zu wenige überlappende Daten für TDEE.',
+      formula: `TDEE(${windowDays}T) = Ø Zufuhr − Physikalische Bilanz`,
+      steps: [
+        `Zeitraum: ${span}`,
+        `Ø Kalorienzufuhr (${calPoints.length} Tage): ${avgCal !== null ? `${avgCal} kcal/Tag` : '—'}`,
+        `Ø Abgeleiteter TDEE (${tdeePoints.length} Datenpunkte): ${avgTdee !== null ? `${avgTdee} kcal/Tag` : '—'}`,
+      ],
+    },
+    balance: {
+      title: `Physikalische Bilanz (${label})`,
+      summary:
+        avgBal !== null
+          ? `Ø Bilanz (14T-Fenster): ${formatSigned(avgBal, 0, ' kcal/Tag')}`
+          : 'Noch keine 14T-Bilanzpunkte im Zeitraum.',
+      formula: 'Bilanz(14T) = (Δ Trendgewicht × 7.700 kcal/kg) / 14 Tage',
+      steps: [
+        `Zeitraum: ${span}`,
+        `Ausgewertete 14T-Fenster: ${balPoints.length}`,
+        avgBal !== null
+          ? `Mittlere Energiebilanz: ${formatSigned(avgBal, 0, ' kcal/Tag')} (${avgBal <= 0 ? 'Defizit' : 'Überschuss'})`
+          : 'Mindestens 14 Tage Verlauf erforderlich.',
+      ],
+    },
+    neat: {
+      title: `Schritte & Alltags-NEAT (${label})`,
+      summary:
+        avgNeat !== null
+          ? `Ø ${avgNeat.toLocaleString('de-DE')} NEAT-Schritte/Tag (${neatPoints.length} Tage)`
+          : 'Keine Schrittdaten in diesem Zeitraum.',
+      formula: `NEAT-Schritte = Schritte + (Alltagsrad in min × ${APP_CONFIG.commuteBikeStepsPerMin})`,
+      steps: [
+        `Zeitraum: ${span}`,
+        `Tage mit NEAT-Daten: ${neatPoints.length}${bikeDays > 0 ? ` (davon ${bikeDays}× mit Alltagsrad-Umrechnung)` : ''}`,
+        `Alltagsradeln (~4 METs) wird automatisch mit ${APP_CONFIG.commuteBikeStepsPerMin} Schritten/min als NEAT gezählt und erzeugt 0 AU Trainingsload.`,
+      ],
+    },
+  };
+}
+
+export interface NeatImpactSummary {
+  sampleCount: number;
+  medianSteps: number;
+  highStepsAvg: number;
+  lowStepsAvg: number;
+  highTdeeAvg: number | null;
+  lowTdeeAvg: number | null;
+  highCalAvg: number | null;
+  lowCalAvg: number | null;
+  tdeeDeltaKcal: number | null;
+  highBalanceAvg: number | null;
+  lowBalanceAvg: number | null;
+  highWeeklyGrams: number | null;
+  lowWeeklyGrams: number | null;
+  pearsonTdee: number | null;
+  pearsonDeficit: number | null;
+  breakdown: FormulaBreakdown;
+}
+
+function pearsonCorrelation(xs: number[], ys: number[]): number | null {
+  const n = xs.length;
+  if (n < 8 || ys.length !== n) return null;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 0; i < n; i++) {
+    const vx = xs[i] - mx;
+    const vy = ys[i] - my;
+    num += vx * vy;
+    dx += vx * vx;
+    dy += vy * vy;
+  }
+  const denom = Math.sqrt(dx * dy);
+  if (denom < 1e-6) return null;
+  return round2(num / denom);
+}
+
+/**
+ * Quantifies the real-world relationship between rolling 7d NEAT steps and TDEE / fat-loss rate
+ * using a transparent median split (High-NEAT vs. Low-NEAT days) and Pearson correlation.
+ */
+export function computeNeatImpact(
+  points: DailyComputedPoint[],
+  phase: Phase | null,
+  windowDays: 14 | 28
+): NeatImpactSummary | null {
+  const tdeeKey = windowDays === 28 ? 'tdee_28d' : 'tdee_14d';
+  const valid = points.filter(
+    (p) => p.neat_steps_7d !== null && (p[tdeeKey] !== null || p.energy_balance_14d !== null)
+  );
+  if (valid.length < 10) return null;
+
+  const sortedSteps = [...valid].map((p) => p.neat_steps_7d!).sort((a, b) => a - b);
+  const medianRaw = sortedSteps[Math.floor(sortedSteps.length / 2)];
+  const medianSteps = Math.round(medianRaw / 100) * 100;
+
+  const high = valid.filter((p) => p.neat_steps_7d! >= medianRaw);
+  const low = valid.filter((p) => p.neat_steps_7d! < medianRaw);
+  if (high.length < 3 || low.length < 3) return null;
+
+  const avg = (arr: number[]) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+
+  const highStepsAvg = avg(high.map((p) => p.neat_steps_7d!)) ?? 0;
+  const lowStepsAvg = avg(low.map((p) => p.neat_steps_7d!)) ?? 0;
+
+  const highTdeeAvg = avg(high.map((p) => p[tdeeKey]).filter((v): v is number => v !== null));
+  const lowTdeeAvg = avg(low.map((p) => p[tdeeKey]).filter((v): v is number => v !== null));
+  const highCalAvg = avg(high.map((p) => p.avg_calories_14d ?? p.calories).filter((v): v is number => v !== null));
+  const lowCalAvg = avg(low.map((p) => p.avg_calories_14d ?? p.calories).filter((v): v is number => v !== null));
+  const tdeeDeltaKcal =
+    highTdeeAvg !== null && lowTdeeAvg !== null ? highTdeeAvg - lowTdeeAvg : null;
+
+  const highBalanceAvg = avg(high.map((p) => p.energy_balance_14d).filter((v): v is number => v !== null));
+  const lowBalanceAvg = avg(low.map((p) => p.energy_balance_14d).filter((v): v is number => v !== null));
+  const toWeeklyGrams = (bal: number | null) =>
+    bal !== null ? Math.round((bal * 7 * 1000) / APP_CONFIG.kcalPerKg) : null;
+  const highWeeklyGrams = toWeeklyGrams(highBalanceAvg);
+  const lowWeeklyGrams = toWeeklyGrams(lowBalanceAvg);
+
+  const tdeePairs = valid.filter((p) => p[tdeeKey] !== null);
+  const pearsonTdee = pearsonCorrelation(
+    tdeePairs.map((p) => p.neat_steps_7d!),
+    tdeePairs.map((p) => p[tdeeKey]!)
+  );
+
+  const balPairs = valid.filter((p) => p.energy_balance_14d !== null);
+  // Negate balance so positive r = more steps -> stronger deficit / faster weight loss
+  const pearsonDeficit = pearsonCorrelation(
+    balPairs.map((p) => p.neat_steps_7d!),
+    balPairs.map((p) => -(p.energy_balance_14d!))
+  );
+
+  const label = phase?.name ?? 'Ausgewählter Zeitraum';
+  const steps: string[] = [
+    `Datenbasis: ${valid.length} Tage mit 7T-Ø NEAT und TDEE/Bilanz (Median-Schwelle: ${medianSteps.toLocaleString('de-DE')} Schritte)`,
+    `Aktivere Hälfte (Ø ${highStepsAvg.toLocaleString('de-DE')} Schritte/T): ${
+      highTdeeAvg !== null ? `Ø TDEE ${highTdeeAvg} kcal` : ''
+    }${highCalAvg !== null ? ` · Ø Zufuhr ${highCalAvg} kcal` : ''}${
+      highWeeklyGrams !== null ? ` · Tempo ${formatSigned(highWeeklyGrams, 0, ' g/W')}` : ''
+    }`,
+    `Ruhigere Hälfte (Ø ${lowStepsAvg.toLocaleString('de-DE')} Schritte/T): ${
+      lowTdeeAvg !== null ? `Ø TDEE ${lowTdeeAvg} kcal` : ''
+    }${lowCalAvg !== null ? ` · Ø Zufuhr ${lowCalAvg} kcal` : ''}${
+      lowWeeklyGrams !== null ? ` · Tempo ${formatSigned(lowWeeklyGrams, 0, ' g/W')}` : ''
+    }`,
+  ];
+
+  if (pearsonTdee !== null) {
+    steps.push(`Korrelation NEAT ↔ TDEE: r = ${formatSigned(pearsonTdee, 2)} (1,0 = perfekter Gleichlauf)`);
+  }
+  if (pearsonDeficit !== null) {
+    steps.push(`Korrelation NEAT ↔ Defizit: r = ${formatSigned(pearsonDeficit, 2)}`);
+  }
+
+  return {
+    sampleCount: valid.length,
+    medianSteps,
+    highStepsAvg,
+    lowStepsAvg,
+    highTdeeAvg,
+    lowTdeeAvg,
+    highCalAvg,
+    lowCalAvg,
+    tdeeDeltaKcal,
+    highBalanceAvg,
+    lowBalanceAvg,
+    highWeeklyGrams,
+    lowWeeklyGrams,
+    pearsonTdee,
+    pearsonDeficit,
+    breakdown: {
+      title: `NEAT-Einfluss auf Verbrauch & Abnahme (${label})`,
+      summary:
+        tdeeDeltaKcal !== null
+          ? `Aktivere Phasen (≥ ${medianSteps.toLocaleString('de-DE')} Schr.): ${formatSigned(tdeeDeltaKcal, 0, ' kcal/Tag')} TDEE-Unterschied`
+          : `Vergleich von ${valid.length} Tagen nach 7T-Ø NEAT-Schritten.`,
+      formula: 'Median-Split der 7T-Ø NEAT-Schritte vs. abgeleitetem TDEE & 14T-Energiebilanz (inkl. Pearson r)',
+      steps,
       caveat:
-        mode === 'cut'
-          ? 'Im Cut zählt leichtes Unter-Ziel essen bewusst als Treffer (bis −400 kcal), damit disziplinierte Tage nicht als Fehler gewertet werden.'
-          : 'Im Maingaining zählt ein kontrollierter leichter Überschuss (+250 kcal) noch als sauber im Korridor.',
+        'Korrelation zeigt den realen Zusammenhang in deinen eigenen Daten; im tiefen Cut kann der TDEE zusätzlich durch geringeres Körpergewicht und metabolische Anpassung sinken.',
+    },
+  };
+}
+
+export interface SportImpactSummary {
+  sampleCount: number;
+  medianLoad7d: number;
+  highLoadAvg: number;
+  lowLoadAvg: number;
+  highTdeeAvg: number | null;
+  lowTdeeAvg: number | null;
+  highCalAvg: number | null;
+  lowCalAvg: number | null;
+  tdeeDeltaKcal: number | null;
+  highWeeklyGrams: number | null;
+  lowWeeklyGrams: number | null;
+  pearsonTdee: number | null;
+  pearsonDeficit: number | null;
+  breakdown: FormulaBreakdown;
+}
+
+/**
+ * Quantifies the real-world impact of structured Sport / EAT (rolling 7d sRPE load in AU —
+ * including cycling, swimming, gym, running, physio) on derived TDEE and fat-loss rate.
+ */
+export function computeSportImpact(
+  points: DailyComputedPoint[],
+  phase: Phase | null,
+  windowDays: 14 | 28
+): SportImpactSummary | null {
+  const tdeeKey = windowDays === 28 ? 'tdee_28d' : 'tdee_14d';
+  const hasAnyWorkouts = points.some((p) => p.workout_count > 0);
+  if (!hasAnyWorkouts) return null;
+
+  const valid = points.filter((p) => p[tdeeKey] !== null || p.energy_balance_14d !== null);
+  if (valid.length < 10) return null;
+
+  const sortedLoad = [...valid].map((p) => p.srpe_load_7d).sort((a, b) => a - b);
+  const medianRaw = sortedLoad[Math.floor(sortedLoad.length / 2)];
+  const medianLoad7d = Math.round(medianRaw / 50) * 50;
+
+  const high = valid.filter((p) => p.srpe_load_7d >= medianRaw);
+  const low = valid.filter((p) => p.srpe_load_7d < medianRaw);
+  if (high.length < 3 || low.length < 3) return null;
+
+  const avg = (arr: number[]) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+
+  const highLoadAvg = avg(high.map((p) => p.srpe_load_7d)) ?? 0;
+  const lowLoadAvg = avg(low.map((p) => p.srpe_load_7d)) ?? 0;
+
+  const highTdeeAvg = avg(high.map((p) => p[tdeeKey]).filter((v): v is number => v !== null));
+  const lowTdeeAvg = avg(low.map((p) => p[tdeeKey]).filter((v): v is number => v !== null));
+  const highCalAvg = avg(high.map((p) => p.avg_calories_14d ?? p.calories).filter((v): v is number => v !== null));
+  const lowCalAvg = avg(low.map((p) => p.avg_calories_14d ?? p.calories).filter((v): v is number => v !== null));
+  const tdeeDeltaKcal =
+    highTdeeAvg !== null && lowTdeeAvg !== null ? highTdeeAvg - lowTdeeAvg : null;
+
+  const highBalanceAvg = avg(high.map((p) => p.energy_balance_14d).filter((v): v is number => v !== null));
+  const lowBalanceAvg = avg(low.map((p) => p.energy_balance_14d).filter((v): v is number => v !== null));
+  const toWeeklyGrams = (bal: number | null) =>
+    bal !== null ? Math.round((bal * 7 * 1000) / APP_CONFIG.kcalPerKg) : null;
+  const highWeeklyGrams = toWeeklyGrams(highBalanceAvg);
+  const lowWeeklyGrams = toWeeklyGrams(lowBalanceAvg);
+
+  const tdeePairs = valid.filter((p) => p[tdeeKey] !== null);
+  const pearsonTdee = pearsonCorrelation(
+    tdeePairs.map((p) => p.srpe_load_7d),
+    tdeePairs.map((p) => p[tdeeKey]!)
+  );
+
+  const balPairs = valid.filter((p) => p.energy_balance_14d !== null);
+  const pearsonDeficit = pearsonCorrelation(
+    balPairs.map((p) => p.srpe_load_7d),
+    balPairs.map((p) => -(p.energy_balance_14d!))
+  );
+
+  const label = phase?.name ?? 'Ausgewählter Zeitraum';
+  const steps: string[] = [
+    `Datenbasis: ${valid.length} Tage mit 7T-Trainingsload (AU) und TDEE/Bilanz (Median-Schwelle: ${medianLoad7d.toLocaleString('de-DE')} AU/Woche)`,
+    `Trainingsreichere Wochen (Ø ${highLoadAvg.toLocaleString('de-DE')} AU): ${
+      highTdeeAvg !== null ? `Ø TDEE ${highTdeeAvg} kcal` : ''
+    }${highCalAvg !== null ? ` · Ø Zufuhr ${highCalAvg} kcal` : ''}${
+      highWeeklyGrams !== null ? ` · Tempo ${formatSigned(highWeeklyGrams, 0, ' g/W')}` : ''
+    }`,
+    `Ruhigere Wochen (Ø ${lowLoadAvg.toLocaleString('de-DE')} AU): ${
+      lowTdeeAvg !== null ? `Ø TDEE ${lowTdeeAvg} kcal` : ''
+    }${lowCalAvg !== null ? ` · Ø Zufuhr ${lowCalAvg} kcal` : ''}${
+      lowWeeklyGrams !== null ? ` · Tempo ${formatSigned(lowWeeklyGrams, 0, ' g/W')}` : ''
+    }`,
+  ];
+
+  if (pearsonTdee !== null) {
+    steps.push(`Korrelation Sport-Load ↔ TDEE: r = ${formatSigned(pearsonTdee, 2)}`);
+  }
+  if (pearsonDeficit !== null) {
+    steps.push(`Korrelation Sport-Load ↔ Defizit: r = ${formatSigned(pearsonDeficit, 2)}`);
+  }
+
+  return {
+    sampleCount: valid.length,
+    medianLoad7d,
+    highLoadAvg,
+    lowLoadAvg,
+    highTdeeAvg,
+    lowTdeeAvg,
+    highCalAvg,
+    lowCalAvg,
+    tdeeDeltaKcal,
+    highWeeklyGrams,
+    lowWeeklyGrams,
+    pearsonTdee,
+    pearsonDeficit,
+    breakdown: {
+      title: `Sport-Einfluss (EAT) auf Verbrauch & Abnahme (${label})`,
+      summary:
+        tdeeDeltaKcal !== null
+          ? `Wochen ≥ ${medianLoad7d.toLocaleString('de-DE')} AU: ${formatSigned(tdeeDeltaKcal, 0, ' kcal/Tag')} TDEE-Unterschied`
+          : `Vergleich von ${valid.length} Tagen nach 7T-Trainingsload (sRPE AU).`,
+      formula: '7T-Trainingsload = Σ (Dauer in min × RPE 1–10) inkl. Rad, Schwimmen, Gym, Laufen · Median-Split vs. TDEE & Bilanz',
+      steps,
+      caveat:
+        'Erfasst gezielt strukturierten Sport (EAT) – auch lange Radtouren oder Schwimmeinheiten, die im Schrittzähler (NEAT) untergehen würden.',
     },
   };
 }

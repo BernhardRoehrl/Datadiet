@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   Scale,
   Flame,
-  Dumbbell,
   Ruler,
   MessageSquare,
   ChevronRight,
@@ -11,8 +10,10 @@ import {
   Calendar,
   List,
   AlertCircle,
+  Footprints,
 } from 'lucide-react';
 import { WORKOUT_META, type DailyLog, type Phase, type Workout } from '../types/models';
+import { computeNeatSteps } from '../lib/analytics';
 import { addDays, formatFullDe, parseIsoDate, toIsoDate, todayIso } from '../lib/dates';
 
 interface HistoryTabProps {
@@ -23,13 +24,13 @@ interface HistoryTabProps {
   onDeleteDate: (date: string) => Promise<void>;
 }
 
-type FilterKey = 'all' | 'workouts' | 'estimated' | 'waist' | 'notes';
+type FilterKey = 'all' | 'workouts' | 'steps' | 'estimated' | 'waist' | 'notes';
 type ViewMode = 'calendar' | 'list';
 
 const WEEKDAYS_DE = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
 export function HistoryTab({ logs, workouts, activePhase, onEditDate, onDeleteDate }: HistoryTabProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('calendar');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [filter, setFilter] = useState<FilterKey>('all');
   const [visibleCount, setVisibleCount] = useState(40);
   const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
@@ -115,6 +116,7 @@ export function HistoryTab({ logs, workouts, activePhase, onEditDate, onDeleteDa
     return desc.filter((l) => {
       const ws = workoutsByDate.get(l.date) ?? [];
       if (filter === 'workouts') return ws.length > 0;
+      if (filter === 'steps') return computeNeatSteps(l.steps, l.commute_bike_min) !== null;
       if (filter === 'estimated') return l.calories_estimated;
       if (filter === 'waist') return l.waist_cm !== null;
       if (filter === 'notes') return Boolean(l.note && l.note.trim().length > 0);
@@ -298,6 +300,7 @@ export function HistoryTab({ logs, workouts, activePhase, onEditDate, onDeleteDa
               [
                 ['all', `Alle (${logs.length})`],
                 ['workouts', 'Training'],
+                ['steps', 'Schritte'],
                 ['estimated', '~Geschätzt'],
                 ['waist', 'Bauchumfang'],
                 ['notes', 'Notizen'],
@@ -399,20 +402,43 @@ export function HistoryTab({ logs, workouts, activePhase, onEditDate, onDeleteDa
                             {log.waist_cm.toFixed(1).replace('.', ',')} cm
                           </span>
                         )}
+
+                        {(() => {
+                          const neat = computeNeatSteps(log.steps, log.commute_bike_min);
+                          if (neat === null) return null;
+                          return (
+                            <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
+                              <Footprints className="w-3.5 h-3.5" />
+                              {neat.toLocaleString('de-DE')}
+                              {(log.commute_bike_min ?? 0) > 0 && (
+                                <span className="text-[10px] text-sky-400/80">(🚲 {log.commute_bike_min}m)</span>
+                              )}
+                            </span>
+                          );
+                        })()}
                       </div>
 
-                      {ws.length > 0 && (
+                      {(ws.length > 0 || log.rest_day) && (
                         <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                          {ws.map((w) => (
-                            <span
-                              key={w.id}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.05] text-[11px] text-slate-300"
-                            >
-                              <Dumbbell className="w-3 h-3 text-teal-400" />
-                              {WORKOUT_META[w.type].shortLabel}
-                              {w.zone ? ` ${w.zone}` : ''} · {w.duration_min}m · RPE {w.rpe}
+                          {ws.length > 0 ? (
+                            ws.map((w) => {
+                              const meta = WORKOUT_META[w.type] ?? WORKOUT_META.other;
+                              return (
+                                <span
+                                  key={w.id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.05] text-[11px] text-slate-300"
+                                >
+                                  <span>{meta.emoji}</span>
+                                  {meta.shortLabel}
+                                  {w.zone ? ` ${w.zone}` : ''} · {w.duration_min}m · RPE {w.rpe}
+                                </span>
+                              );
+                            })
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/10 text-[11px] text-emerald-300">
+                              🛋️ Ruhetag
                             </span>
-                          ))}
+                          )}
                         </div>
                       )}
 

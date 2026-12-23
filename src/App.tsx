@@ -13,18 +13,20 @@ import {
   upsertDailyLog,
 } from './db/database';
 import { computeAnalytics } from './lib/analytics';
+import { loadDemoBackup } from './lib/exportImport';
 import { todayIso } from './lib/dates';
 import type { DailyLog, FormulaBreakdown, GoalStrategy, Phase, PhaseMode, Workout } from './types/models';
 import { BottomNav, type AppTab } from './components/BottomNav';
 import { FormulaModal } from './components/FormulaModal';
 import { PhaseWizardModal } from './components/PhaseWizardModal';
 import { TodayTab } from './components/TodayTab';
+import { TrendTab } from './components/TrendTab';
 import { AnalyticsTab } from './components/AnalyticsTab';
 import { HistoryTab } from './components/HistoryTab';
 import { PhasesDataTab } from './components/PhasesDataTab';
 
 export function App() {
-  const [tab, setTab] = useState<AppTab>('today');
+  const [tab, setTab] = useState<AppTab>('trend');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso());
   const [focusedPhaseId, setFocusedPhaseId] = useState<string | null>(null);
   const [windowDays, setWindowDays] = useState<14 | 28>(14);
@@ -83,6 +85,16 @@ export function App() {
   const dayWorkouts = useMemo(
     () => workouts.filter((w) => w.date === selectedDate),
     [workouts, selectedDate]
+  );
+
+  const todayDateIso = todayIso();
+  const todayLog = useMemo(
+    () => logs.find((l) => l.date === todayDateIso) ?? null,
+    [logs, todayDateIso]
+  );
+  const todayWorkouts = useMemo(
+    () => workouts.filter((w) => w.date === todayDateIso),
+    [workouts, todayDateIso]
   );
 
   const lastKnownWeight = useMemo(() => {
@@ -231,7 +243,23 @@ export function App() {
                 onSaveLog={handleSaveLog}
                 onAddWorkout={handleAddWorkout}
                 onDeleteWorkout={handleDeleteWorkout}
+                onJumpToTrend={() => setTab('trend')}
+                onJumpToPhases={() => setTab('phases')}
+              />
+            )}
+
+            {tab === 'trend' && (
+              <TrendTab
+                todayLog={todayLog}
+                todayWorkouts={todayWorkouts}
+                activePhase={activePhase}
+                analytics={analytics}
+                workouts={workouts}
                 onOpenFormula={setFormulaModal}
+                onJumpToToday={() => {
+                  setSelectedDate(todayIso());
+                  setTab('today');
+                }}
                 onJumpToPhases={() => setTab('phases')}
               />
             )}
@@ -242,7 +270,6 @@ export function App() {
                 phases={phases}
                 activePhase={activePhase}
                 focusedPhaseId={focusedPhaseId}
-                workouts={workouts}
                 windowDays={windowDays}
                 onChangeWindowDays={setWindowDays}
                 onOpenFormula={setFormulaModal}
@@ -300,6 +327,11 @@ export function App() {
         }}
         onComplete={handleStartNewPhase}
         onUploadBackupInstead={() => setTab('phases')}
+        onLoadDemoData={async () => {
+          await loadDemoBackup();
+          await loadAll(true);
+          setTab('trend');
+        }}
       />
     </div>
   );
