@@ -1,0 +1,17 @@
+node_modules
+dist
+.DS_Store
+*.local
+*.tsbuildinfo
+
+# Keep personal tracking files & keystores strictly local (never push to GitHub!)
+*.xlsx
+*-backup.json
+Ember — Barely Invested*
+*.keystore
+*.jks
+android/app/release
+android/local.properties
+android/app/src/main/assets/public
+android/app/build
+android/.gradle

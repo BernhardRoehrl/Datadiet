@@ -1,0 +1,96 @@
+name: Build DataDiet Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21 (only on GitHub runner)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests & build web app
+        run: |
+          npm test
+          npm run build
+
+      - name: Sync Capacitor Android assets
+        run: npx cap sync android
+
+      - name: Check signing secret & decode keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/datadiet-release.keystore"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.signed == 'true'
+        working-directory: android
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}
+          KEYSTORE_FILE: ${{ runner.temp }}/datadiet-release.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../DataDiet-v1.0.${{ github.run_number }}.apk
+
+      - name: Build Debug APK (fallback if keystore secret not configured yet)
+        if: steps.signing.outputs.signed != 'true'
+        working-directory: android
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}-debug
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../DataDiet-debug-v1.0.${{ github.run_number }}.apk
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DataDiet-APK-build-${{ github.run_number }}
+          path: DataDiet-*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release for easy phone download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: DataDiet v1.0.${{ github.run_number }}
+          body: |
+            Automatischer Android-APK-Build für dein Pixel 11 Pro.
+            ${{ steps.signing.outputs.signed == 'true' && '✅ Signierte Release-APK – einfach herunterladen und auf dem Handy **Aktualisieren** tippen (alle lokalen Daten bleiben erhalten).' || '⚠️ Unsignierte Debug-Fallback-APK. Für nahtlose Updates ohne Deinstallieren bitte einmalig das Signing-Secret einrichten (siehe DEPLOY_ANDROID.md).' }}
+          files: DataDiet-*.apk
+          make_latest: true
