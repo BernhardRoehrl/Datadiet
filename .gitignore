@@ -10,6 +10,8 @@ dist
 Ember — Barely Invested*
 *.keystore
 *.jks
+keystore-base64.txt
+datadiet-keystore-secret*
 android/app/release
 android/local.properties
 android/app/src/main/assets/public
