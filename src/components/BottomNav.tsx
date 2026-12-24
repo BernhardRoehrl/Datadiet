@@ -21,7 +21,7 @@ export function BottomNav({ active, onChange, phaseMode }: BottomNavProps) {
   const activeBg = phaseMode === 'cut' ? 'bg-[#FF6B35]/15' : 'bg-[#2DD4BF]/15';
 
   return (
-    <nav className="fixed bottom-0 inset-x-0 z-40 pointer-events-none px-2.5 pb-3 sm:pb-4">
+    <nav className="fixed bottom-0 inset-x-0 z-40 pointer-events-none px-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-4">
       <div className="pointer-events-auto max-w-lg mx-auto rounded-3xl bg-[#131722]/90 backdrop-blur-xl border border-white/[0.08] shadow-2xl px-1.5 py-1.5 grid grid-cols-5 gap-0.5">
         {ITEMS.map((item) => {
           const Icon = item.icon;

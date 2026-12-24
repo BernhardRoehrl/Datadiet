@@ -189,7 +189,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-[#0C0E13] text-[#F4F5F7] pb-28">
       {/* Top Brand Header */}
-      <header className="sticky top-0 z-30 bg-[#0C0E13]/85 backdrop-blur-xl border-b border-white/[0.05]">
+      <header className="sticky top-0 z-30 bg-[#0C0E13]/85 backdrop-blur-xl border-b border-white/[0.05] pt-[env(safe-area-inset-top)]">
         <div className="max-w-2xl mx-auto px-4 h-14 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <img
